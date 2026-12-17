@@ -556,7 +556,11 @@ class Controls:
     # every 30 secs
     if self.local_trip_count_added and self.sm.frame % int(30. / DT_CTRL) == 0:
       put_nonblocking("local_trip_meter_total", str(round(self.local_trip_meter_total, 2)))
-      put_nonblocking("local_trip_min_total", str(self.local_trip_min_total + 0.5))
+      # [wb] 修复原厂 bug：原写法 "self.local_trip_min_total + 0.5" 只把结果写盘、
+      #      却没有累加回内存变量，导致"时长"只在 controlsd 每次重启时 +0.5 分钟，
+      #      实际退化成"行程次数 x 0.5 分钟"。下面补上累加，让它真正每 30 秒走半分钟。
+      self.local_trip_min_total += 0.5
+      put_nonblocking("local_trip_min_total", str(self.local_trip_min_total))
 
     return CS
 

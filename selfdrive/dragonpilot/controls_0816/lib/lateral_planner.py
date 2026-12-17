@@ -5,11 +5,25 @@ from system.swaglog import cloudlog
 from selfdrive.dragonpilot.controls_0816.lib.lateral_mpc_lib.lat_mpc import LateralMpc
 from selfdrive.controls.lib.drive_helpers import CONTROL_N, MPC_COST_LAT, LAT_MPC_N, get_lane_laneless_mode
 from selfdrive.controls.lib.lane_planner import LanePlanner, TRAJECTORY_SIZE
-from selfdrive.controls.lib.desire_helper import DesireHelper
+from selfdrive.controls.lib.desire_helper import DesireHelper, LaneChangeState
 import cereal.messaging as messaging
 from cereal import log
 from system.hardware import TICI
 from common.params import Params
+
+# [wb] 车主需求：变道更柔和 —— 缓缓切换道路、缓缓拉正。
+#   诊断：变道时 desire_helper 在 0.5s 内把车道线概率乘到 0，规划器切到纯模型路径，
+#         MPC 以原厂 STEER_RATE=1.0 猛追新路径 → 方向盘打得猛；淡入阶段约束力回来得晚，
+#         车继续往外飘 → 回正迟、贴对侧边线。
+#   改法：只在变道期间（desire 为 laneChangeLeft/Right）提高 MPC 的 steer_rate_cost，
+#         求解器惩罚「快速打方向」。2026-11-16 起按阶段拆分：起步 2.0 缓切、回正 1.0 原厂速度。
+#   正常车道保持仍是原厂 1.0，零影响。倍数 2.0 取自 dragonpilot 0813 版
+#   dp_lateral_steer_rate_cost 的官方上限（min 0.5 / max 2.0）。
+#   _WB_SOFT_LC=False 完全恢复原厂；倍数越大越缓（1.5 接近原厂，2.5~3.0 更肉）。
+_WB_SOFT_LC = True
+_WB_LC_STEER_RATE_MULT = 2.5   # 起步/横移阶段：越大越缓 (v5: 2.0->2.5, 用户仍觉起步打方向明显)
+_WB_LC_RETURN_MULT = 1.6       # 回正阻尼 v6: 1.0=欠阻尼过冲贴边 / 1.5=仍略冲(v3实测) / 1.6=平衡(11-27实测稳定偏移+1.3°) / 1.7=过大(11-28实测稳定偏移+4.0°,回正拖沓停偏处) / 2.0=太迟。2026-11-28 用户反馈拉回过大 -> 1.7退回1.6
+#   [wb] 2026-11-18 v4: v3 的 1.5 实车仍略冲过头、往对侧边线贴 -> 提到 1.7 加阻尼
 
 
 class LateralPlanner:
@@ -70,6 +84,16 @@ class LateralPlanner:
     lane_change_prob = self.LP.l_lane_change_prob + self.LP.r_lane_change_prob
     self.DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, sm['dragonConf'], md)
 
+    # [wb] 柔和变道：起步压住（缓切），回正放开（及时拉正）
+    #   2026-11-16 修正：v1 两阶段都用 2.0 导致回正也被拖慢；现按 lane_change_state 拆开。
+    if _WB_SOFT_LC and self.DH.desire in (log.LateralPlan.Desire.laneChangeRight, log.LateralPlan.Desire.laneChangeLeft):
+      if self.DH.lane_change_state == LaneChangeState.laneChangeFinishing:
+        steer_rate_cost = MPC_COST_LAT.STEER_RATE * _WB_LC_RETURN_MULT
+      else:
+        steer_rate_cost = MPC_COST_LAT.STEER_RATE * _WB_LC_STEER_RATE_MULT
+    else:
+      steer_rate_cost = MPC_COST_LAT.STEER_RATE
+
     # Turn off lanes during lane change
     if self.DH.desire == log.LateralPlan.Desire.laneChangeRight or self.DH.desire == log.LateralPlan.Desire.laneChangeLeft:
       self.LP.lll_prob *= self.DH.lane_change_ll_prob
@@ -85,12 +109,12 @@ class LateralPlanner:
     # Calculate final driving path and set MPC costs
     if self.dp_lanelines_active:
       self.d_path_xyz = self.LP.get_d_path(v_ego, self.t_idxs, self.path_xyz)
-      self.lat_mpc.set_weights(MPC_COST_LAT.PATH, MPC_COST_LAT.HEADING, MPC_COST_LAT.STEER_RATE)
+      self.lat_mpc.set_weights(MPC_COST_LAT.PATH, MPC_COST_LAT.HEADING, steer_rate_cost)
     else:
       self.d_path_xyz = self.path_xyz
       # Heading cost is useful at low speed, otherwise end of plan can be off-heading
       heading_cost = interp(v_ego, [5.0, 10.0], [MPC_COST_LAT.HEADING, 0.15])
-      self.lat_mpc.set_weights(MPC_COST_LAT.PATH, heading_cost, MPC_COST_LAT.STEER_RATE)
+      self.lat_mpc.set_weights(MPC_COST_LAT.PATH, heading_cost, steer_rate_cost)
 
     y_pts = np.interp(v_ego * self.t_idxs[:LAT_MPC_N + 1], np.linalg.norm(self.d_path_xyz, axis=1), self.d_path_xyz[:, 1])
     heading_pts = np.interp(v_ego * self.t_idxs[:LAT_MPC_N + 1], np.linalg.norm(self.path_xyz, axis=1), self.plan_yaw)

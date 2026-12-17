@@ -7,6 +7,9 @@ LaneChangeDirection = log.LateralPlan.LaneChangeDirection
 
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
+# [wb] 变道结束判定阈值：模型变道意图概率低于此值即认为横移完成、提前进入回正。
+#       原厂 0.02(98%确定) 偏迟；0.10=90%确定提前回正；过大→没跨到新车道就拉回。
+_WB_LC_DONE_PROB = 0.10
 
 DESIRES = {
   LaneChangeDirection.none: {
@@ -114,10 +117,11 @@ class DesireHelper:
       # LaneChangeState.laneChangeStarting
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         # fade out over .5s
+        # [wb] 2026-11-28 回退: 1.0s(系数1)实测切线时长仅+0.14s,瓶颈是模型置信度非淡出,无效 -> 回原厂0.5s
         self.lane_change_ll_prob = max(self.lane_change_ll_prob - 2 * DT_MDL, 0.0)
 
         # 98% certainty
-        if lane_change_prob < 0.02 and self.lane_change_ll_prob < 0.01:
+        if lane_change_prob < _WB_LC_DONE_PROB and self.lane_change_ll_prob < 0.01:
           self.lane_change_state = LaneChangeState.laneChangeFinishing
 
       # LaneChangeState.laneChangeFinishing

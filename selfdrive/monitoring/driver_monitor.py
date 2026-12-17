@@ -8,6 +8,10 @@ from common.stat_live import RunningStatFilter
 
 EventName = car.CarEvent.EventName
 
+# [wb] 车主需求：停用「离手提醒 + 驾驶员监控」。置回 False 即完全恢复原厂行为。
+#      （本文件仅在 dp_dm=1 时被 dmonitoringd 使用；dp_dm=0 时走 dragonpilot/driver_monitor.py）
+_WB_DISABLE_DMS = True
+
 # ******************************************************************************************
 #  NOTE: To fork maintainers.
 #  Disabling or nerfing safety features will get you and your users banned from our servers.
@@ -240,6 +244,20 @@ class DriverStatus():
       self.hi_stds = 0
 
   def update(self, events, driver_engaged, ctrl_active, standstill):
+    if _WB_DISABLE_DMS:
+      # [wb] 监控已停用：注意力/人脸/分心滤波全部置于"完全清醒"状态，不产生任何事件。
+      #      → 无绿/橙/红离手提醒；tooDistracted 不触发；awarenessStatus 恒 1.0
+      #        因此 controlsd 的 force_decel 恒为 False，不会因"没看路/没摸方向盘"被强制减速。
+      self.awareness = 1.
+      self.awareness_active = 1.
+      self.awareness_passive = 1.
+      self.driver_distracted = False
+      self.driver_distraction_filter.x = 0.
+      self.face_detected = True
+      self.terminal_alert_cnt = 0
+      self.terminal_time = 0
+      return
+
     if (driver_engaged and self.awareness > 0) or not ctrl_active:
       # reset only when on disengagement if red reached
       self.awareness = 1.

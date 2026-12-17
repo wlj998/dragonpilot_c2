@@ -293,6 +293,31 @@ function launch {
   # hardware specific init
   two_init
 
+  # wb - 开启ADB TCP 5555 (供scrcpy投屏到Mac/安卓手机)
+  setprop service.adb.tcp.port 5555
+  stop adbd; start adbd
+
+  # wb - 开机同步时间(RTC坏,断电回2022), 必须最先, 保证CSV文件名/录制正确
+  /data/time_sync.sh >/dev/null 2>&1 &
+  ( sleep 20; /data/time_sync.sh >/dev/null 2>&1 ) &
+
+  # wb - start easytier for remote access (home can ssh car)
+  if [ -x /data/easytier/start.sh ]; then
+    /data/easytier/start.sh >/dev/null 2>&1 &
+  fi
+
+  # wb - drive_monitor 自动录制: 点火即录CSV(最长2h自动停,滚动保留4个),供调参分析
+  # wb - drive_monitor 由 dm_watchdog 看护(掉线自愈)
+  ( sleep 30; setsid /usr/bin/bash /data/dm_watchdog.sh >/dev/null 2>&1 & ) &
+
+  # wb - EON 投屏服务(局域网浏览器实时看屏+触控, 端口8090)
+  if [ -f /data/eon_mirror/mirror_server.py ]; then
+    ( sleep 15; /data/eon_mirror/start.sh start >/dev/null 2>&1 & ) &
+  fi
+
+  # wb - CSV 上传到家里AP共享盘: 每60秒检查,在家网段就传完删源
+  ( sleep 40; setsid /data/upload_daemon.sh >/dev/null 2>&1 & ) &
+
   # write tmux scrollback to a file
   tmux capture-pane -pq -S-1000 > /tmp/launch_log
 

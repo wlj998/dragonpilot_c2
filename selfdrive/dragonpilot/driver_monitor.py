@@ -5,6 +5,10 @@ from cereal import car
 EventName = car.CarEvent.EventName
 from common.realtime import DT_DMON # 0.05 = 20hz
 
+# [wb] 车主需求：停用「离手提醒 + 驾驶员监控」。
+#      置回 False 即完全恢复原厂行为（原逻辑原样保留在下方，未删除）。
+_WB_DISABLE_DMS = True
+
 # ref (page15-16): https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=CELEX:42018X1947&rid=2
 _AWARENESS_TIME = 30.  # 30 secs limit without user touching steering wheels make the car enter a terminal status
 _AWARENESS_PRE_TIME_TILL_TERMINAL = 15.  # a first alert is issued 15s before expiration
@@ -24,6 +28,15 @@ class DriverStatus():
     self.step_change = DT_DMON / _AWARENESS_TIME
 
   def update_events(self, events, driver_engaged, ctrl_active, standstill):
+    if _WB_DISABLE_DMS:
+      # [wb] 监控已停用：注意力恒满、终端计数清零、永不产生任何事件。
+      #      → 无绿/橙/红离手提醒；tooDistracted 不触发；awarenessStatus 恒 1.0
+      #        因此 controlsd 的 force_decel 恒为 False，不会因"没摸方向盘"被强制减速/退出。
+      self.awareness = 1.
+      self.terminal_alert_cnt = 0
+      self.terminal_time = 0
+      return
+
     if (driver_engaged and self.awareness > 0) or not ctrl_active:
       # always reset if driver is in control (unless we are in red alert state) or op isn't active
       self.awareness = 1.
